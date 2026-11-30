@@ -39,6 +39,8 @@ import { OrderPurchaseEventOutboxEntity } from '@/database/integration/entities/
 import { OrderCartCleanupOutboxEntity } from '@/database/integration/entities/order-cart-cleanup-outbox.entity';
 import { WalletFinanceNotificationOutboxEntity } from '@/database/integration/entities/wallet-finance-notification-outbox.entity';
 import { SellerDashboardOrderService } from '@/modules/order/application/services/dashboard/seller-dashboard-order.service';
+import { SELLER_DASHBOARD_ORDER_REPOSITORY } from '@/modules/order/application/contracts/dashboard/seller-dashboard-order.repository';
+import { SellerDashboardOrderRepository } from '@/modules/order/infrastructure/repositories/dashboard/seller-dashboard-order.repository';
 import { PaymentAttempt } from '@/database/payment/entities/payment-attempt.entity';
 import { SellerWallet } from '@/database/payment/entities/seller-wallet.entity';
 import { SellerWalletLedger } from '@/database/payment/entities/seller-wallet-ledger.entity';
@@ -132,6 +134,11 @@ import { SellerFinanceLockClient } from '@/modules/order/application/clients/fin
         OrderDeliveryConfirmationService,
         OrderDeliveryAutomationService,
         SellerDashboardOrderService,
+        SellerDashboardOrderRepository,
+        {
+            provide: SELLER_DASHBOARD_ORDER_REPOSITORY,
+            useExisting: SellerDashboardOrderRepository,
+        },
         ShipmentStatusConsumer,
         WalletFinanceEventOutboxDispatcher,
         OrderCartCleanupOutboxDispatcher,

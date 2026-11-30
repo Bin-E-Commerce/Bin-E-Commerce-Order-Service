@@ -1,11 +1,15 @@
 // Kiểm tra hàng đợi và lý do đơn được lọc từ Order Service, không truy cập database thật.
 import { OrderStatus } from '@/database/order/enums/order-status.enum';
 import { OrderFulfillmentStatus } from '@/database/order/enums/order-fulfillment-status.enum';
-import { ACTIVE_ORDER_RETURN_STATUSES } from '@/database/returns/enums/order-return-status.enum';
-import { SellerDashboardOrderService } from '@/modules/order/application/services/dashboard/seller-dashboard-order.service';
+import {
+    ACTIVE_ORDER_RETURN_STATUSES,
+    OrderReturnStatus,
+} from '@/database/returns/enums/order-return-status.enum';
+import { SellerDashboardOrderRepository } from '@/modules/order/infrastructure/repositories/dashboard/seller-dashboard-order.repository';
 
-describe('SellerDashboardOrderService', () => {
-    let target: SellerDashboardOrderService;
+// Giữ các ca kiểm tra truy vấn tại adapter hiện sở hữu bộ lọc và cách ánh xạ hàng đợi.
+describe('SellerDashboardOrderRepository', () => {
+    let target: SellerDashboardOrderRepository;
     let queryBuilder: {
         innerJoin: jest.Mock;
         select: jest.Mock;
@@ -48,7 +52,7 @@ describe('SellerDashboardOrderService', () => {
         const orderRepository = {
             createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
         };
-        target = new SellerDashboardOrderService(
+        target = new SellerDashboardOrderRepository(
             orderRepository as never,
             {
                 createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
@@ -219,9 +223,7 @@ describe('SellerDashboardOrderService', () => {
             ...range,
         });
 
-        expect(result).toEqual([
-            { variantId: 'variant-1', quantitySold: 3 },
-        ]);
+        expect(result).toEqual([{ variantId: 'variant-1', quantitySold: 3 }]);
         expect(queryBuilder.where).toHaveBeenCalledWith(
             'item.seller_shop_id = :shopId',
             { shopId: 'shop-1' },
@@ -281,5 +283,69 @@ describe('SellerDashboardOrderService', () => {
             'ord.fulfillment_status != :cancelledStatus',
             expect.anything(),
         );
+    });
+
+    // Forecast đọc cùng tập dòng hàng với dashboard nhưng giữ decimal, khóa ngày Việt Nam và không đếm đơn.
+    it('returns precise daily revenue with half-open boundaries in the Vietnam calendar', async () => {
+        // Arrange
+        const points = [
+            { date: '2026-11-28', grossRevenueVnd: '90071992547409.29' },
+        ];
+        queryBuilder.getRawMany.mockResolvedValue(points);
+
+        // Act
+        const result = await target.getRevenueSeries('shop-1', {
+            fromDate: '2026-11-28',
+            toDate: '2026-11-29',
+        });
+
+        // Assert
+        expect(result).toEqual({ points });
+        expect(queryBuilder.where).toHaveBeenCalledWith(
+            'item.seller_shop_id = :shopId',
+            { shopId: 'shop-1' },
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            'ord.status = :confirmedStatus',
+            { confirmedStatus: OrderStatus.CONFIRMED },
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            'ord.fulfillment_status = :completedStatus',
+            { completedStatus: OrderFulfillmentStatus.COMPLETED },
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            expect.stringContaining(
+                'return_request.item_ids @> jsonb_build_array(item.id::text)',
+            ),
+        );
+        // Hoàn tiền thành công vẫn loại đúng dòng hàng sau khi đơn trở về COMPLETED.
+        expect(queryBuilder.setParameter).toHaveBeenCalledWith(
+            'returnStatusesExcludedFromSales',
+            expect.arrayContaining([
+                OrderReturnStatus.REFUND_PENDING,
+                OrderReturnStatus.REFUNDED,
+            ]),
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            expect.stringMatching(
+                /ord\.created_at >= .*:fromDate.*Asia\/Ho_Chi_Minh/u,
+            ),
+            { fromDate: '2026-11-28' },
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            expect.stringMatching(
+                /ord\.created_at < .*:toDate.*Asia\/Ho_Chi_Minh/u,
+            ),
+            { toDate: '2026-11-29' },
+        );
+        expect(queryBuilder.addSelect).toHaveBeenCalledWith(
+            'CAST(SUM(item.line_total) AS text)',
+            'grossRevenueVnd',
+        );
+        expect(queryBuilder.addSelect).not.toHaveBeenCalledWith(
+            expect.stringContaining('COUNT'),
+            expect.anything(),
+        );
+        expect(queryBuilder.orderBy).toHaveBeenCalledWith('date', 'ASC');
     });
 });

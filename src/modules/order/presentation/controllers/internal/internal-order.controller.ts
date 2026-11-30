@@ -1,4 +1,4 @@
-// File này cung cấp contract nội bộ cho Shipping Service.
+// File này cung cấp contract nội bộ của Order cho các service cần xác thực hoặc đọc dữ liệu.
 // Route kiểm tra service token trước khi trả snapshot, không được expose qua browser/Gateway.
 
 import {
@@ -20,6 +20,7 @@ import { UpdateReturnShippingCostDto } from '@/modules/order/presentation/dto/or
 import { ReturnShipmentFailedDto } from '@/modules/order/presentation/dto/orders/return-shipment-failed.dto';
 import { CancelOrderDto } from '@/modules/order/presentation/dto/orders/cancel-order.dto';
 import { InternalSellerDashboardQueryDto } from '@/modules/order/presentation/dto/internal/internal-seller-dashboard-query.dto';
+import { InternalSellerRevenueSeriesQueryDto } from '@/modules/order/presentation/dto/internal/internal-seller-revenue-series-query.dto';
 import { SellerDashboardOrderService } from '@/modules/order/application/services/dashboard/seller-dashboard-order.service';
 import { InternalVariantSalesQueryDto } from '@/modules/order/presentation/dto/internal/internal-variant-sales-query.dto';
 import { SyncRefundBankAccountDto } from '@/modules/order/presentation/dto/internal/sync-refund-bank-account.dto';
@@ -235,6 +236,19 @@ export class InternalOrderController {
                 to: new Date(query.previousTo),
             },
         );
+    }
+
+    // Xác thực service trước khi đọc riêng chuỗi doanh thu cho shop và ngày đã chốt.
+    @Get('seller-revenue-series')
+    getSellerRevenueSeries(
+        @Query() query: InternalSellerRevenueSeriesQueryDto,
+        @Headers('x-internal-service-token') token: string,
+    ) {
+        this.assertInternalToken(token);
+        return this.sellerDashboardOrderService.getRevenueSeries(query.shopId, {
+            fromDate: query.fromDate,
+            toDate: query.toDate,
+        });
     }
 
     // Auth gọi sau khi customer sửa hồ sơ; chỉ cập nhật refund đang chờ của user sở hữu tài khoản.
