@@ -1,6 +1,6 @@
 // Query nội bộ cho Seller Service; toàn bộ mốc thời gian phải là ISO date đã được validate.
 
-import { IsDateString, IsUUID } from 'class-validator';
+import { IsDateString, IsIn, IsOptional, IsUUID } from 'class-validator';
 
 export class InternalSellerDashboardQueryDto {
     @IsUUID()
@@ -17,4 +17,9 @@ export class InternalSellerDashboardQueryDto {
 
     @IsDateString()
     previousTo!: string;
+
+    // Chỉ caller cần thống kê đơn theo kỳ mới bật thêm truy vấn này.
+    @IsOptional()
+    @IsIn(['true'])
+    includeOrderPeriod?: 'true';
 }

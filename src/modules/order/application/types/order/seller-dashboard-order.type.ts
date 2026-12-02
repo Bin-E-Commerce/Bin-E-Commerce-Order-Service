@@ -5,6 +5,20 @@ import { OrderFulfillmentStatus } from '@/database/order/enums/order-fulfillment
 import { OrderStatus } from '@/database/order/enums/order-status.enum';
 import { OrderReturnReason } from '@/database/returns/enums/order-return-reason.enum';
 
+export interface SellerDashboardDateRange {
+    from: Date;
+    to: Date;
+}
+
+export interface SellerDashboardOrderQuery {
+    fulfillmentStatus?: OrderFulfillmentStatus;
+    fulfillmentStatuses?: OrderFulfillmentStatus[];
+    orderStatus?: OrderStatus;
+    actionable?: boolean;
+    limit?: number;
+    range?: SellerDashboardDateRange;
+}
+
 export interface SellerDashboardOrderSummary {
     grossRevenue: number;
     orderCount: number;
@@ -65,6 +79,11 @@ export interface SellerDashboardOrderSnapshot {
     orderStatusCounts: SellerDashboardOrderStatusCounts;
     pendingReturns: number;
     latestOrders: SellerDashboardLatestOrder[];
+    orderPeriod?: {
+        totalCount: number;
+        latestOrders: SellerDashboardLatestOrder[];
+        hasMore: boolean;
+    };
     recentReturnOrders: SellerDashboardLatestOrder[];
     recentReturnOrdersHasMore: boolean;
     actionableOrders: SellerDashboardLatestOrder[];

@@ -1,7 +1,7 @@
 // Read model dashboard của Order Service, chịu trách nhiệm duy nhất cho số liệu order theo shop.
 // Service này không nhận owner tùy ý từ browser; chỉ được gọi qua internal token và shop scope đã xác định.
 
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Order } from '@/database/order/entities/order.entity';
@@ -11,11 +11,10 @@ import {
     ACTIVE_ORDER_RETURN_STATUSES,
     OrderReturnStatus,
 } from '@/database/returns/enums/order-return-status.enum';
-import { OrderReturnReason } from '@/database/returns/enums/order-return-reason.enum';
 import { OrderStatus } from '@/database/order/enums/order-status.enum';
 import { OrderFulfillmentStatus } from '@/database/order/enums/order-fulfillment-status.enum';
 import type {
-    SellerDashboardLatestOrder,
+    SellerDashboardDateRange,
     SellerDashboardOrderSnapshot,
     SellerDashboardOrderStatusCounts,
     SellerDashboardOrderSummary,
@@ -23,13 +22,11 @@ import type {
     SellerDashboardTopProduct,
 } from '@/modules/order/application/types/order/seller-dashboard-order.type';
 
-// Giữ đơn Sandbox trong read model shop khi Pay2S đã thu tiền hoặc phát sinh một trạng thái hoàn.
-const SELLER_VISIBLE_SANDBOX_PAYMENT_STATUSES = [
-    'PAID',
-    'REFUND_PENDING',
-    'REFUND_FAILED',
-    'REFUNDED',
-] as const;
+import {
+    SELLER_DASHBOARD_ORDER_READS,
+    SELLER_VISIBLE_SANDBOX_PAYMENT_STATUSES,
+    type SellerDashboardOrderReadsPort,
+} from '@/modules/order/application/services/dashboard/seller-dashboard-order-reads.port';
 
 // Chỉ loại item đã thực sự đi vào quy trình hoàn; request bị từ chối hoặc customer tự hủy vẫn là sale hợp lệ.
 const RETURN_STATUSES_EXCLUDED_FROM_SALES = [
@@ -41,19 +38,7 @@ const RETURN_STATUSES_EXCLUDED_FROM_SALES = [
     OrderReturnStatus.REFUND_PENDING,
 ];
 
-interface SellerDashboardDateRange {
-    from: Date;
-    to: Date;
-}
-
-interface SellerDashboardOrderQuery {
-    fulfillmentStatus?: OrderFulfillmentStatus;
-    fulfillmentStatuses?: OrderFulfillmentStatus[];
-    orderStatus?: OrderStatus;
-    actionable?: boolean;
-    limit?: number;
-}
-
+// Điều phối các nguồn đọc đơn; kế hoạch truy vấn danh sách nằm ở repository.
 @Injectable()
 export class SellerDashboardOrderService {
     constructor(
@@ -63,6 +48,8 @@ export class SellerDashboardOrderService {
         private readonly orderItemRepository: Repository<OrderItem>,
         @InjectRepository(OrderReturnRequest)
         private readonly returnRepository: Repository<OrderReturnRequest>,
+        @Inject(SELLER_DASHBOARD_ORDER_READS)
+        private readonly orderReads: SellerDashboardOrderReadsPort,
     ) {}
 
     // Tổng hợp số lượng bán theo từng biến thể để Agent đánh giá tốc độ bán trong đúng shop và kỳ yêu cầu.
@@ -125,6 +112,7 @@ export class SellerDashboardOrderService {
         shopId: string,
         currentRange: SellerDashboardDateRange,
         previousRange: SellerDashboardDateRange,
+        includeOrderPeriod = false,
     ): Promise<SellerDashboardOrderSnapshot> {
         // Danh sách đơn theo nghiệp vụ dùng truy vấn riêng có giới hạn; latestOrders chỉ là bản xem nhanh chung.
         // Queue và các nhóm trạng thái trả hasMore để không khiến model/UI xem trang bị cắt là toàn bộ kết quả.
@@ -141,35 +129,45 @@ export class SellerDashboardOrderService {
             deliveredOrderPage,
             completedOrderPage,
             topProductsResult,
+            periodOrderPage,
         ] = await Promise.all([
             this.getSummary(shopId, currentRange),
             this.getSummary(shopId, previousRange),
             this.getRevenueTrend(shopId, currentRange),
             this.getOrderStatusCounts(shopId),
             this.getPendingReturns(shopId),
-            this.getLatestOrders(shopId),
-            this.getLatestOrders(shopId, {
+            this.orderReads.getLatestOrders(shopId),
+            this.orderReads.getLatestOrders(shopId, {
                 fulfillmentStatus: OrderFulfillmentStatus.RETURN_REFUND,
                 limit: 20,
             }),
-            this.getLatestOrders(shopId, { actionable: true, limit: 20 }),
-            this.getLatestOrders(shopId, {
+            this.orderReads.getLatestOrders(shopId, {
+                actionable: true,
+                limit: 20,
+            }),
+            this.orderReads.getLatestOrders(shopId, {
                 orderStatus: OrderStatus.CANCELLED,
                 limit: 20,
             }),
             // Màn hình “đã giao” là khái niệm seller-facing, nên giữ đơn ở cả bước giao tới khách và bước hoàn tất sau xác nhận.
-            this.getLatestOrders(shopId, {
+            this.orderReads.getLatestOrders(shopId, {
                 fulfillmentStatuses: [
                     OrderFulfillmentStatus.DELIVERED,
                     OrderFulfillmentStatus.COMPLETED,
                 ],
                 limit: 20,
             }),
-            this.getLatestOrders(shopId, {
+            this.orderReads.getLatestOrders(shopId, {
                 fulfillmentStatus: OrderFulfillmentStatus.COMPLETED,
                 limit: 20,
             }),
             this.getTopProducts(shopId, currentRange),
+            // Chỉ BinGPT yêu cầu mới cần đếm và liệt kê trong kỳ; Dashboard tiếp tục lấy hàng đợi toàn shop.
+            includeOrderPeriod
+                ? this.orderReads.getLatestOrders(shopId, {
+                      range: currentRange,
+                  })
+                : undefined,
         ]);
 
         const [rankedProducts, totalCount, hasMore] = topProductsResult;
@@ -181,6 +179,15 @@ export class SellerDashboardOrderService {
             orderStatusCounts,
             pendingReturns,
             latestOrders: latestOrderPage.orders,
+            ...(periodOrderPage
+                ? {
+                      orderPeriod: {
+                          totalCount: periodOrderPage.totalCount,
+                          latestOrders: periodOrderPage.orders,
+                          hasMore: periodOrderPage.hasMore,
+                      },
+                  }
+                : {}),
             recentReturnOrders: recentReturnOrderPage.orders,
             recentReturnOrdersHasMore: recentReturnOrderPage.hasMore,
             actionableOrders: actionableOrderPage.orders,
@@ -381,196 +388,6 @@ export class SellerDashboardOrderService {
                 ],
             })
             .getCount();
-    }
-
-    // Trả snapshot lịch sử; đơn Sandbox đã hủy vẫn hiện khi callback chờ, còn các đơn khác cần bằng chứng giao dịch đã thu.
-    private async getLatestOrders(
-        shopId: string,
-        options: SellerDashboardOrderQuery = {},
-    ): Promise<{ orders: SellerDashboardLatestOrder[]; hasMore: boolean }> {
-        const limit = options.limit ?? 5;
-        const query = this.orderRepository
-            .createQueryBuilder('ord')
-            .innerJoin('ord.items', 'item', 'item.seller_shop_id = :shopId', {
-                shopId,
-            })
-            // Trạng thái hủy giữ bản ghi trong lịch sử; các trạng thái attempt giữ Sandbox đã thu khi quy trình hoàn đổi trạng thái.
-            .where(
-                `(
-                ord.is_sandbox = false OR ord.status = 'CANCELLED' OR EXISTS (
-                    SELECT 1 FROM payment_attempts paid_attempt
-                    WHERE paid_attempt.order_id = ord.id
-                      AND paid_attempt.status IN (:...sellerVisiblePaymentStatuses)
-                )
-            )`,
-                {
-                    sellerVisiblePaymentStatuses:
-                        SELLER_VISIBLE_SANDBOX_PAYMENT_STATUSES,
-                },
-            )
-            .select('ord.id', 'id')
-            .addSelect('ord.order_number', 'orderNumber')
-            .addSelect('ord.status', 'status')
-            .addSelect('ord.fulfillment_status', 'fulfillmentStatus')
-            .addSelect('COALESCE(SUM(item.line_total), 0)', 'grossAmount')
-            .addSelect('COALESCE(SUM(item.quantity), 0)', 'itemCount')
-            .addSelect('COUNT(item.id)', 'itemLineCount')
-            // Lý do lấy từ yêu cầu hoàn mới nhất trong cùng shop/đơn; scope shop không dựa riêng vào orderId.
-            .addSelect(
-                (subQuery) =>
-                    subQuery
-                        .select('return_request.reason')
-                        .from(OrderReturnRequest, 'return_request')
-                        .where('return_request.order_id = ord.id')
-                        .andWhere('return_request.shop_id = :shopId')
-                        .orderBy('return_request.requested_at', 'DESC')
-                        .limit(1),
-                'returnReason',
-            )
-            // Mô tả có thể rỗng theo schema; giữ null để câu trả lời không tự diễn giải thêm chi tiết.
-            .addSelect(
-                (subQuery) =>
-                    subQuery
-                        .select('return_request.description')
-                        .from(OrderReturnRequest, 'return_request')
-                        .where('return_request.order_id = ord.id')
-                        .andWhere('return_request.shop_id = :shopId')
-                        .orderBy('return_request.requested_at', 'DESC')
-                        .limit(1),
-                'returnDescription',
-            )
-            .addSelect(
-                `COALESCE(
-                    JSON_AGG(
-                        JSON_BUILD_OBJECT(
-                            'productId', item.product_id,
-                            'name', item.product_name,
-                            'thumbnailUrl', item.image_url,
-                            'quantity', item.quantity,
-                            'lineTotal', item.line_total
-                        ) ORDER BY item.id
-                    ),
-                    '[]'::json
-                )`,
-                'items',
-            )
-            .addSelect('ord.created_at', 'createdAt')
-            .addSelect('ord.cancel_reason', 'cancelReason')
-            .groupBy('ord.id')
-            .addGroupBy('ord.order_number')
-            .addGroupBy('ord.status')
-            .addGroupBy('ord.fulfillment_status')
-            .addGroupBy('ord.created_at')
-            .orderBy('ord.created_at', 'DESC');
-
-        // Bản đọc chi tiết phải giữ item đang hoàn trả; bộ lọc loại hàng trả chỉ áp dụng phép tính doanh thu.
-        if (options.fulfillmentStatus) {
-            query.andWhere('ord.fulfillment_status = :fulfillmentStatus', {
-                fulfillmentStatus: options.fulfillmentStatus,
-            });
-        }
-
-        if (options.fulfillmentStatuses?.length) {
-            // Người bán thường gọi cả DELIVERED và COMPLETED là “đã giao”; giữ hai trạng thái trong cùng tập đọc nhưng không đổi metric doanh thu.
-            query.andWhere(
-                'ord.fulfillment_status IN (:...fulfillmentStatuses)',
-                { fulfillmentStatuses: options.fulfillmentStatuses },
-            );
-        }
-
-        if (options.orderStatus) {
-            query.andWhere('ord.status = :orderStatus', {
-                orderStatus: options.orderStatus,
-            });
-        }
-
-        if (options.actionable) {
-            // Chỉ lấy việc còn cần shop thao tác; đơn đang giao/đã giao không được trộn vào hàng đợi.
-            query.andWhere(
-                `ord.status != :cancelledOrderStatus
-                    AND ord.fulfillment_status != :cancelledFulfillmentStatus
-                    AND (ord.status = :pendingStatus OR ord.fulfillment_status IN (:...actionableStatuses))`,
-                {
-                    pendingStatus: OrderStatus.PENDING,
-                    cancelledOrderStatus: OrderStatus.CANCELLED,
-                    cancelledFulfillmentStatus:
-                        OrderFulfillmentStatus.CANCELLED,
-                    actionableStatuses: [
-                        OrderFulfillmentStatus.TO_SHIP,
-                        OrderFulfillmentStatus.DELIVERY_FAILED,
-                        OrderFulfillmentStatus.RETURN_REFUND,
-                    ],
-                },
-            );
-            // Ưu tiên sự cố giao/hoàn trước, rồi đến việc shop cần làm; trong từng nhóm xử lý đơn cũ trước.
-            query
-                .orderBy(
-                    `CASE
-                        WHEN ord.fulfillment_status IN (:...urgentStatuses) THEN 0
-                        WHEN ord.status = :pendingStatus THEN 1
-                        ELSE 2
-                    END`,
-                    'ASC',
-                )
-                .setParameter('urgentStatuses', [
-                    OrderFulfillmentStatus.DELIVERY_FAILED,
-                    OrderFulfillmentStatus.RETURN_REFUND,
-                ])
-                .addOrderBy('ord.created_at', 'ASC');
-        }
-
-        const rows = await query.limit(limit + 1).getRawMany<{
-            id: string;
-            orderNumber: string;
-            status: OrderStatus;
-            fulfillmentStatus: OrderFulfillmentStatus;
-            grossAmount: string;
-            itemCount: string;
-            itemLineCount: string;
-            returnReason: OrderReturnReason | null;
-            returnDescription: string | null;
-            cancelReason: string | null;
-            items: Array<{
-                productId: string;
-                name: string;
-                thumbnailUrl: string | null;
-                quantity: number;
-                lineTotal: string;
-            }>;
-            createdAt: Date;
-        }>();
-
-        const hasMore = rows.length > limit;
-        const orders = rows.slice(0, limit).map((row) => ({
-            id: row.id,
-            orderNumber: row.orderNumber,
-            status: row.status,
-            fulfillmentStatus: row.fulfillmentStatus,
-            grossAmount: Number(row.grossAmount),
-            itemCount: Number(row.itemCount),
-            itemLineCount: Number(row.itemLineCount),
-            // Chỉ công khai reason/description trên đơn đang RETURN_REFUND; lịch sử return cũ không rò vào đơn trạng thái khác.
-            returnReason:
-                row.fulfillmentStatus === OrderFulfillmentStatus.RETURN_REFUND
-                    ? row.returnReason
-                    : null,
-            returnDescription:
-                row.fulfillmentStatus === OrderFulfillmentStatus.RETURN_REFUND
-                    ? row.returnDescription
-                    : null,
-            cancelReason:
-                row.status === OrderStatus.CANCELLED
-                    ? row.cancelReason?.trim() || null
-                    : null,
-            // Giới hạn ảnh/tên gửi lên dashboard và LLM; tổng số dòng vẫn cho UI biết còn mặt hàng nào bị gọn lại.
-            items: row.items.slice(0, 4).map((item) => ({
-                ...item,
-                lineTotal: Number(item.lineTotal),
-            })),
-            createdAt: new Date(row.createdAt).toISOString(),
-        }));
-
-        return { orders, hasMore };
     }
 
     // Lấy tối đa 50 sản phẩm có bán trong kỳ, kể cả Sandbox đã PAID; metric vẫn chỉ tính order hoàn tất trong kỳ.

@@ -2,10 +2,12 @@
 import { OrderStatus } from '@/database/order/enums/order-status.enum';
 import { OrderFulfillmentStatus } from '@/database/order/enums/order-fulfillment-status.enum';
 import { ACTIVE_ORDER_RETURN_STATUSES } from '@/database/returns/enums/order-return-status.enum';
+import { SellerDashboardOrderReadsRepository } from '@/modules/order/infrastructure/repositories/orders/seller-dashboard-order-reads.repository';
 import { SellerDashboardOrderService } from '@/modules/order/application/services/dashboard/seller-dashboard-order.service';
 
 describe('SellerDashboardOrderService', () => {
     let target: SellerDashboardOrderService;
+    let reads: SellerDashboardOrderReadsRepository;
     let queryBuilder: {
         innerJoin: jest.Mock;
         select: jest.Mock;
@@ -48,25 +50,64 @@ describe('SellerDashboardOrderService', () => {
         const orderRepository = {
             createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
         };
+        reads = new SellerDashboardOrderReadsRepository(
+            orderRepository as never,
+        );
         target = new SellerDashboardOrderService(
             orderRepository as never,
             {
                 createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
             } as never,
             {} as never,
+            reads,
         );
+    });
+
+    // Bản xem nhanh lọc kỳ trước khi cắt trang; tổng đếm tất cả đơn trong kỳ, kể cả đơn đã hủy.
+    it('counts all visible period orders independently from the page limit', async () => {
+        const range = {
+            from: new Date('2026-11-02T00:00:00+07:00'),
+            to: new Date('2026-12-02T00:00:00+07:00'),
+        };
+        queryBuilder.getRawMany.mockResolvedValue([
+            {
+                id: 'cancelled-1',
+                orderNumber: 'BIN-PERIOD-1',
+                status: OrderStatus.CANCELLED,
+                fulfillmentStatus: OrderFulfillmentStatus.CANCELLED,
+                grossAmount: '1000',
+                itemCount: '1',
+                itemLineCount: '1',
+                items: [],
+                createdAt: range.from,
+                totalCount: '12',
+            },
+        ]);
+
+        const page = await reads.getLatestOrders('shop-1', { range, limit: 1 });
+
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            'ord.created_at >= :from AND ord.created_at < :to',
+            range,
+        );
+        expect(queryBuilder.addSelect).toHaveBeenCalledWith(
+            'COUNT(*) OVER()',
+            'totalCount',
+        );
+        expect(page.totalCount).toBe(12);
+        expect(page.orders).toHaveLength(1);
     });
 
     // Hàng đợi phải loại trạng thái đã hủy và chỉ nhận việc shop còn cần xử lý.
     it('excludes cancelled orders from the actionable queue and applies urgent-first ordering', async () => {
         // Arrange
-        const readOrders = Reflect.get(target, 'getLatestOrders') as (
+        const readOrders = Reflect.get(reads, 'getLatestOrders') as (
             shopId: string,
             options: { actionable: boolean; limit: number },
         ) => Promise<{ orders: unknown[]; hasMore: boolean }>;
 
         // Act
-        await readOrders.call(target, 'shop-1', {
+        await readOrders.call(reads, 'shop-1', {
             actionable: true,
             limit: 20,
         });
@@ -127,7 +168,7 @@ describe('SellerDashboardOrderService', () => {
                 createdAt: new Date('2026-09-18T03:00:00.000Z'),
             },
         ]);
-        const readOrders = Reflect.get(target, 'getLatestOrders') as (
+        const readOrders = Reflect.get(reads, 'getLatestOrders') as (
             shopId: string,
             options: { orderStatus: OrderStatus; limit: number },
         ) => Promise<{
@@ -136,13 +177,13 @@ describe('SellerDashboardOrderService', () => {
         }>;
 
         // Act
-        const page = await readOrders.call(target, 'shop-1', {
+        const page = await readOrders.call(reads, 'shop-1', {
             orderStatus: OrderStatus.CANCELLED,
             limit: 1,
         });
 
         // Assert
-        expect(page).toEqual({
+        expect(page).toMatchObject({
             orders: [expect.objectContaining({ cancelReason: 'Khách đổi ý' })],
             hasMore: true,
         });
@@ -152,7 +193,7 @@ describe('SellerDashboardOrderService', () => {
     // “Đã giao cho khách” gồm đơn đang ở DELIVERED và đơn đã chuyển tiếp sang COMPLETED.
     it('includes both delivered and completed orders in the delivered-order list', async () => {
         // Arrange
-        const readOrders = Reflect.get(target, 'getLatestOrders') as (
+        const readOrders = Reflect.get(reads, 'getLatestOrders') as (
             shopId: string,
             options: {
                 fulfillmentStatuses: OrderFulfillmentStatus[];
@@ -165,7 +206,7 @@ describe('SellerDashboardOrderService', () => {
         ];
 
         // Act
-        await readOrders.call(target, 'shop-1', {
+        await readOrders.call(reads, 'shop-1', {
             fulfillmentStatuses,
             limit: 20,
         });
@@ -219,9 +260,7 @@ describe('SellerDashboardOrderService', () => {
             ...range,
         });
 
-        expect(result).toEqual([
-            { variantId: 'variant-1', quantitySold: 3 },
-        ]);
+        expect(result).toEqual([{ variantId: 'variant-1', quantitySold: 3 }]);
         expect(queryBuilder.where).toHaveBeenCalledWith(
             'item.seller_shop_id = :shopId',
             { shopId: 'shop-1' },

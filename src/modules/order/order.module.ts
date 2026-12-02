@@ -38,6 +38,8 @@ import { ShipmentStatusConsumer } from '@/kafka/shipment-status.consumer';
 import { OrderPurchaseEventOutboxEntity } from '@/database/integration/entities/order-purchase-event-outbox.entity';
 import { OrderCartCleanupOutboxEntity } from '@/database/integration/entities/order-cart-cleanup-outbox.entity';
 import { WalletFinanceNotificationOutboxEntity } from '@/database/integration/entities/wallet-finance-notification-outbox.entity';
+import { SELLER_DASHBOARD_ORDER_READS } from '@/modules/order/application/services/dashboard/seller-dashboard-order-reads.port';
+import { SellerDashboardOrderReadsRepository } from '@/modules/order/infrastructure/repositories/orders/seller-dashboard-order-reads.repository';
 import { SellerDashboardOrderService } from '@/modules/order/application/services/dashboard/seller-dashboard-order.service';
 import { PaymentAttempt } from '@/database/payment/entities/payment-attempt.entity';
 import { SellerWallet } from '@/database/payment/entities/seller-wallet.entity';
@@ -132,6 +134,10 @@ import { SellerFinanceLockClient } from '@/modules/order/application/clients/fin
         OrderDeliveryConfirmationService,
         OrderDeliveryAutomationService,
         SellerDashboardOrderService,
+        {
+            provide: SELLER_DASHBOARD_ORDER_READS,
+            useClass: SellerDashboardOrderReadsRepository,
+        },
         ShipmentStatusConsumer,
         WalletFinanceEventOutboxDispatcher,
         OrderCartCleanupOutboxDispatcher,

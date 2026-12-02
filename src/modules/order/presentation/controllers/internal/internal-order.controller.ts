@@ -220,7 +220,7 @@ export class InternalOrderController {
         });
     }
 
-    // Seller Service dùng snapshot này để ghép dashboard; token nội bộ là lớp bảo vệ duy nhất của route service-to-service.
+    // Seller Service dùng snapshot này để ghép dashboard; dữ liệu đơn theo kỳ chỉ được tải khi caller bật cờ.
     @Get('seller-dashboard')
     getSellerDashboard(
         @Query() query: InternalSellerDashboardQueryDto,
@@ -234,6 +234,7 @@ export class InternalOrderController {
                 from: new Date(query.previousFrom),
                 to: new Date(query.previousTo),
             },
+            query.includeOrderPeriod === 'true',
         );
     }
 
